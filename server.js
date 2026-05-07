@@ -363,6 +363,89 @@ app.delete('/api/dev/users/:id', requireAuth, requireDev, async (req, res) => {
   }
 });
 
+
+// ── Analytics routes ──────────────────────────────────────────────────────
+
+// Get logs for last N days
+app.get('/api/me/logs/range', requireAuth, async (req, res) => {
+  const days = Math.min(parseInt(req.query.days) || 30, 365);
+  const dates = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    dates.push(d.toISOString().split('T')[0]);
+  }
+  const rows = await dbAll(
+    `SELECT log_date, water, meals, exercise FROM health_logs 
+     WHERE user_id=? AND log_date >= ? ORDER BY log_date ASC`,
+    [req.user.sub, dates[dates.length - 1]]
+  );
+  const logs = rows.map(r => ({
+    date: r.log_date,
+    water: r.water,
+    meals: JSON.parse(r.meals),
+    exercise: JSON.parse(r.exercise),
+  }));
+  res.json(logs);
+});
+
+// Get all BMI records
+app.get('/api/me/bmi/history', requireAuth, async (req, res) => {
+  const rows = await dbAll(
+    'SELECT bmi, weight, height_cm, category, recorded_date FROM bmi_records WHERE user_id=? ORDER BY recorded_date ASC',
+    [req.user.sub]
+  );
+  res.json(rows);
+});
+
+// Get personal bests
+app.get('/api/me/bests', requireAuth, async (req, res) => {
+  const logs = await dbAll(
+    'SELECT log_date, water, meals, exercise FROM health_logs WHERE user_id=? ORDER BY log_date ASC',
+    [req.user.sub]
+  );
+
+  let bestWater = 0, bestWaterDate = null;
+  let bestExerciseMins = 0, bestExerciseDate = null;
+  let bestCaloriesBurned = 0, bestCaloriesDate = null;
+  let bestMeals = 0, bestMealsDate = null;
+  let longestStreak = 0, currentStreak = 0;
+  let prevDate = null;
+
+  for (const row of logs) {
+    const meals = JSON.parse(row.meals);
+    const exercise = JSON.parse(row.exercise);
+    const water = row.water;
+    const exMins = exercise.reduce((s, e) => s + (e.duration || 0), 0);
+    const exCal = exercise.reduce((s, e) => s + (e.calories || 0), 0);
+    const hasActivity = water > 0 || meals.length > 0 || exercise.length > 0;
+
+    if (water > bestWater) { bestWater = water; bestWaterDate = row.log_date; }
+    if (exMins > bestExerciseMins) { bestExerciseMins = exMins; bestExerciseDate = row.log_date; }
+    if (exCal > bestCaloriesBurned) { bestCaloriesBurned = exCal; bestCaloriesDate = row.log_date; }
+    if (meals.length > bestMeals) { bestMeals = meals.length; bestMealsDate = row.log_date; }
+
+    if (hasActivity) {
+      if (prevDate) {
+        const diff = (new Date(row.log_date) - new Date(prevDate)) / 86400000;
+        if (diff === 1) { currentStreak++; }
+        else { currentStreak = 1; }
+      } else { currentStreak = 1; }
+      if (currentStreak > longestStreak) longestStreak = currentStreak;
+      prevDate = row.log_date;
+    } else { currentStreak = 0; prevDate = null; }
+  }
+
+  res.json({
+    bestWater: { value: bestWater, date: bestWaterDate },
+    bestExerciseMins: { value: bestExerciseMins, date: bestExerciseDate },
+    bestCaloriesBurned: { value: bestCaloriesBurned, date: bestCaloriesDate },
+    bestMeals: { value: bestMeals, date: bestMealsDate },
+    longestStreak,
+    totalDaysLogged: logs.length,
+  });
+});
+
 app.get('/api/health', async (_, res) => {
   const r = await dbGet("SELECT COUNT(*) as c FROM users WHERE role='user'");
   res.json({ ok: true, users: r?.c || 0 });
