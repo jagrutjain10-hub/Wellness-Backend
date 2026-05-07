@@ -181,10 +181,17 @@ app.post('/api/auth/register', rateLimit(900000, 20), async (req, res) => {
 
   const hash = bcrypt.hashSync(password, 10);
   const user = { id: makeId(), name: name.trim(), role: 'user', joined: today() };
-  await dbRun(
-    'INSERT INTO users(id,name,password_hash,role,joined) VALUES(?,?,?,?,?)',
-    [user.id, user.name, hash, user.role, user.joined]
-  );
+  try {
+    await dbRun(
+      'INSERT INTO users(id,name,password_hash,role,joined) VALUES(?,?,?,?,?)',
+      [user.id, user.name, hash, user.role, user.joined]
+    );
+  } catch(e) {
+    if (e.code === 'SQLITE_CONSTRAINT') {
+      return res.status(409).json({ message: 'Name already taken' });
+    }
+    return res.status(500).json({ message: 'Server error' });
+  }
   broadcast({ type: 'USER_JOINED', userId: user.id });
   const token = await issueToken(user);
   res.json({ token, user: sanitize(user) });
