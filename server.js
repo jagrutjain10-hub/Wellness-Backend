@@ -348,6 +348,21 @@ app.get('/api/dev/events', requireAuth, requireDev, (req, res) => {
   req.on('close', () => { devClients.delete(res); clearInterval(hb); });
 });
 
+
+app.delete('/api/dev/users/:id', requireAuth, requireDev, async (req, res) => {
+  const uid = req.params.id;
+  try {
+    await dbRun('DELETE FROM health_logs WHERE user_id=?', [uid]);
+    await dbRun('DELETE FROM bmi_records WHERE user_id=?', [uid]);
+    await dbRun('DELETE FROM sessions WHERE user_id=?', [uid]);
+    await dbRun("DELETE FROM users WHERE id=? AND role='user'", [uid]);
+    broadcast({ type: 'USER_DELETED', userId: uid });
+    res.status(204).end();
+  } catch(e) {
+    res.status(500).json({ message: 'Failed to delete user' });
+  }
+});
+
 app.get('/api/health', async (_, res) => {
   const r = await dbGet("SELECT COUNT(*) as c FROM users WHERE role='user'");
   res.json({ ok: true, users: r?.c || 0 });
